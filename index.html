@@ -1,10 +1,199 @@
+---
+layout: null
+---
 <!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <title>나의 첫 웹사이트</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GRAYMAN.VISUAL_Notes</title>
+  <style>
+    :root {
+      --bg-color: #090a0f;
+      --card-bg: #131620;
+      --card-hover: #1a1f2e;
+      --border-color: #232838;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-glow: rgba(56, 189, 248, 0.15);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-color);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 4rem 1.5rem;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 820px;
+    }
+
+    /* 상단 헤더 영역 */
+    header {
+      margin-bottom: 3.5rem;
+      padding-bottom: 2rem;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-glow);
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      margin-bottom: 1rem;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    h1 {
+      font-size: 2.25rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #ffffff 0%, #94a3b8 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-size: 1.05rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    /* 노트 리스트 섹션 */
+    .section-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 1.25rem;
+    }
+
+    .note-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+    }
+
+    .note-card {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background-color: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 1.25rem 1.5rem;
+      text-decoration: none;
+      color: inherit;
+      transition: all 0.2s ease;
+    }
+
+    .note-card:hover {
+      background-color: var(--card-hover);
+      border-color: var(--accent);
+      transform: translateY(-2px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    .note-info {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .note-title {
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .note-card:hover .note-title {
+      color: var(--accent);
+    }
+
+    .note-path {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .arrow {
+      color: var(--text-muted);
+      font-size: 1.2rem;
+      transition: transform 0.2s ease, color 0.2s ease;
+    }
+
+    .note-card:hover .arrow {
+      color: var(--accent);
+      transform: translateX(4px);
+    }
+
+    /* 푸터 */
+    footer {
+      margin-top: 5rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    @media (max-width: 600px) {
+      h1 { font-size: 1.75rem; }
+      body { padding: 2.5rem 1rem; }
+    }
+  </style>
 </head>
 <body>
-  <h1>안녕하세요! GitHub Pages로 만든 사이트입니다.</h1>
+
+  <div class="container">
+    <header>
+      <div class="badge">Digital Garden</div>
+      <h1>GRAYMAN.VISUAL_Notes</h1>
+      <p class="subtitle">visuals, apps, games w/ai.</p>
+    </header>
+
+    <main>
+      <div class="section-title">Published Notes</div>
+      <div class="note-grid">
+        {% for page in site.pages %}
+          {% if page.url != "/" and page.url != "/404.html" and page.url contains ".html" %}
+            {% assign clean_name = page.name | remove: ".md" | remove: ".html" | replace: "_", " " %}
+            <a href="{{ page.url | relative_url }}" class="note-card">
+              <div class="note-info">
+                <span class="note-title">{{ page.title | default: clean_name }}</span>
+                <span class="note-path">{{ page.url | remove: ".html" }}</span>
+              </div>
+              <span class="arrow">→</span>
+            </a>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </main>
+
+    <footer>
+      © 2026 GRAYMAN.VISUAL — Powered by Obsidian & GitHub Pages
+    </footer>
+  </div>
+
 </body>
 </html>
+
