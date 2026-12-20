@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>유체 플로우 필드</title>
+<meta name="claude:search" content="Interactive fluid flow field: 3,500 glowing particles drift through a Perlin noise vector field and leave soft trails on a dark navy full-screen canvas. Moving the cursor makes a vortex, holding pulls particles in, releasing sets off a shockwave. Three neon color themes, reset, pause and PNG save. Generative art, particle simulation, Processing sketch port in WebGL. Korean interface.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: #070B14; overflow: hidden; }
+body { color: #DCE6F5; font: 15px/1.4 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+#panel {
+  position: fixed; left: 16px; right: 16px; bottom: 16px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  pointer-events: none; transition: opacity .5s;
+}
+#panel.idle:not(:focus-within) { opacity: 0; }
+#panel.idle:not(:focus-within) button { pointer-events: none; }
+#panel p { margin: 0; text-align: center; text-shadow: 0 0 6px #070B14, 0 0 2px #070B14; }
+#bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+button {
+  pointer-events: auto; min-width: 44px; height: 44px; padding: 0 14px;
+  border: 1px solid #2B3A55; border-radius: 8px; background: #0E1626; color: inherit;
+  font: inherit; cursor: pointer;
+}
+button:hover { background: #18243B; }
+button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+button[aria-pressed=true] { border-color: #DCE6F5; }
+.swatch { display: inline-flex; vertical-align: middle; border-radius: 3px; overflow: hidden; }
+.swatch i { width: 10px; height: 16px; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="마우스와 터치에 반응하는 유체 파티클 애니메이션"></canvas>
+<div id="panel">
+  <p id="status" role="status">움직이면 소용돌이, 누르고 있다가 떼면 폭발</p>
+  <div id="bar">
+    <button type="button" data-theme-index="0" title="단축키 1"></button>
+    <button type="button" data-theme-index="1" title="단축키 2"></button>
+    <button type="button" data-theme-index="2" title="단축키 3"></button>
+    <button type="button" id="pause" title="단축키 Space">일시정지</button>
+    <button type="button" id="reset" title="단축키 R">초기화</button>
+    <button type="button" id="save" title="단축키 S">저장</button>
+  </div>
+</div>
+
+<script>
+// Processing_Test 스케치의 WebGL2 포팅. 상수와 물리 식은 .pde 파일과 같다.
+const PARTICLE_COUNT = 3500;
+const BG = [7 / 255, 11 / 255, 20 / 255];
+const TRAIL_FADE = 0.014;   // 작을수록 선이 오래 남는다 (선 길이 = 흐름 속도 / TRAIL_FADE)
+const PREROLL = 300;        // 멈춘 상태에서 화면을 채우려고 미리 돌리는 스텝 수
+const VORTEX_RADIUS = 180, ATTRACT_RADIUS = 520, BLAST_RADIUS = 460;
+const THEMES = [
+  { name: 'Neon Energy', colors: ['#0A2BD6', '#00F0FF', '#FF2A85'] },
+  { name: 'Solar Flare', colors: ['#5A0FA8', '#FF4D1F', '#FFD24A'] },
+  { name: 'Aurora', colors: ['#0B4F8A', '#1BFFA1', '#B56BFF'] }
+];
+
+const canvas = document.getElementById('view');
+const panel = document.getElementById('panel');
+const statusLine = document.getElementById('status');
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+const random = (lo, hi) => lo + Math.random() * (hi - lo);
+const smooth01 = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const hexToRGB = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+
+// ---------- Processing의 noise()와 같은 방식 (4옥타브, 코사인 보간) ----------
+const noiseTable = new Float32Array(4096);
+function noiseSeed() { for (let i = 0; i < 4096; i++) noiseTable[i] = Math.random(); }
+const fade = t => 0.5 * (1 - Math.cos(t * Math.PI));
+function noise(x, y, z) {
+  let xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  let xf = x - xi, yf = y - yi, zf = z - zi;
+  let result = 0, amp = 0.5;
+  for (let o = 0; o < 4; o++) {
+    const of = xi + (yi << 4) + (zi << 8);
+    const u = fade(xf), v = fade(yf), w = fade(zf);
+    const at = k => noiseTable[(of + k) & 4095];
+    const near = lerp(lerp(at(0), at(1), u), lerp(at(16), at(17), u), v);
+    const far = lerp(lerp(at(256), at(257), u), lerp(at(272), at(273), u), v);
+    result += lerp(near, far, w) * amp;
+    amp *= 0.5;
+    xi <<= 1; xf *= 2; if (xf >= 1) { xi++; xf--; }
+    yi <<= 1; yf *= 2; if (yf >= 1) { yi++; yf--; }
+    zi <<= 1; zf *= 2; if (zf >= 1) { zi++; zf--; }
+  }
+  return result;
+}
+
+// ---------- 플로우 필드: 노이즈 포텐셜의 curl, 화면 양 끝이 이어진다 ----------
+let W = 1280, H = 720;   // 시뮬레이션 좌표계 (면적은 항상 1280x720과 같다)
+const field = {
+  noiseStep: 20 * 0.0032, blend: 12, strength: 550, time: 0,
+  nx: 0, ny: 0, potential: null, fx: null, fy: null,
+
+  resize() {
+    this.nx = Math.max(Math.round(W / 20), 14);
+    this.ny = Math.max(Math.round(H / 20), 14);
+    const n = this.nx * this.ny;
+    this.potential = new Float32Array(n);
+    this.fx = new Float32Array(n);
+    this.fy = new Float32Array(n);
+  },
+  raw(i, j) { return noise(100 + i * this.noiseStep, 100 + j * this.noiseStep, this.time); },
+  tiled(i, j) {
+    const { nx, ny, blend } = this;
+    const u = smooth01((i - (nx - blend)) / blend);
+    const v = smooth01((j - (ny - blend)) / blend);
+    let a = this.raw(i, j);
+    if (u > 0) a = lerp(a, this.raw(i - nx, j), u);
+    if (v > 0) {
+      let b = this.raw(i, j - ny);
+      if (u > 0) b = lerp(b, this.raw(i - nx, j - ny), u);
+      a = lerp(a, b, v);
+    }
+    return a;
+  },
+  update() {
+    this.time += 0.0009;
+    const { nx, ny, potential: p } = this;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) p[j * nx + i] = this.tiled(i, j);
+    const k = this.strength / 40;
+    for (let j = 0; j < ny; j++) {
+      const up = ((j + ny - 1) % ny) * nx, down = ((j + 1) % ny) * nx, row = j * nx;
+      for (let i = 0; i < nx; i++) {
+        this.fx[row + i] = (p[down + i] - p[up + i]) * k;
+        this.fy[row + i] = -(p[row + (i + 1) % nx] - p[row + (i + nx - 1) % nx]) * k;
+      }
+    }
+  }
+};
+
+// ---------- 파티클 ----------
+const particles = [];
+let cursorX = 0, cursorY = 0, pointerX = 0, pointerY = 0;
+let cursorActive = false, holding = false;
+let vortexPower = 0, attractPower = 0;
+const ring = { x: 0, y: 0, radius: 0, previous: 0, life: 0 };
+
+class Particle {
+  constructor() {
+    this.x = this.px = random(0, W);
+    this.y = this.py = random(0, H);
+    this.vx = this.vy = 0;
+    this.speedScale = random(0.7, 1.3);
+    this.orbitRadius = VORTEX_RADIUS * random(0.22, 0.82);
+  }
+
+  update() {
+    this.px = this.x;
+    this.py = this.y;
+
+    // 1) 노이즈 필드가 원하는 속도 (쌍선형 보간)
+    const { nx: cols, ny: rows, fx, fy } = field;
+    const gx = this.x / W * cols, gy = this.y / H * rows;
+    const i = Math.floor(gx), j = Math.floor(gy), u = gx - i, v = gy - j;
+    const i0 = i % cols, i1 = (i + 1) % cols, r0 = (j % rows) * cols, r1 = ((j + 1) % rows) * cols;
+    let tx = lerp(lerp(fx[r0 + i0], fx[r0 + i1], u), lerp(fx[r1 + i0], fx[r1 + i1], u), v) * this.speedScale;
+    let ty = lerp(lerp(fy[r0 + i0], fy[r0 + i1], u), lerp(fy[r1 + i0], fy[r1 + i1], u), v) * this.speedScale;
+
+    const dx = cursorX - this.x, dy = cursorY - this.y;
+    const d = Math.max(Math.sqrt(dx * dx + dy * dy), 0.001);
+    const nx = dx / d, ny = dy / d;
+
+    // 2) 소용돌이
+    let response = 0.07;
+    if (d < VORTEX_RADIUS) {
+      const w = vortexPower * smooth01((1 - d / VORTEX_RADIUS) * 2.2);
+      const radial = clamp((d - this.orbitRadius) * 0.06, -1.5, 1.5);
+      const spin = 3.0 * this.speedScale * Math.min(d / 60, 1);
+      tx = lerp(tx, -ny * spin + nx * radial, w);
+      ty = lerp(ty, nx * spin + ny * radial, w);
+      response = lerp(response, 0.3, w);
+    }
+    this.vx = lerp(this.vx, tx, response);
+    this.vy = lerp(this.vy, ty, response);
+
+    // 3) 홀드 인력
+    if (attractPower > 0.001 && d < ATTRACT_RADIUS) {
+      const f = attractPower * 1.5 * (1 - d / ATTRACT_RADIUS) * Math.min(d / 45, 1);
+      this.vx += (nx - ny * 0.4) * f;
+      this.vy += (ny + nx * 0.4) * f;
+    }
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // 반대편으로 옮길 때 이전 위치도 같이 옮겨 화면을 가로지르는 선을 막는다
+    const ox = this.x < 0 ? W : this.x >= W ? -W : 0;
+    const oy = this.y < 0 ? H : this.y >= H ? -H : 0;
+    this.x += ox; this.px += ox;
+    this.y += oy; this.py += oy;
+  }
+
+  blast(cx, cy, power) {
+    const dx = this.x - cx, dy = this.y - cy, d = Math.hypot(dx, dy);
+    if (d > BLAST_RADIUS) return;
+    const a = Math.atan2(dy, dx) + random(-0.25, 0.25);
+    const f = power * (1 - d / BLAST_RADIUS) * random(0.55, 1.15);
+    this.vx += Math.cos(a) * f;
+    this.vy += Math.sin(a) * f;
+  }
+
+  // 빠른 파티클은 긴 잔상이 겹쳐 하얗게 타기 쉬우므로 옅게 그린다
+  ink() { return clamp(1 / Math.max(Math.hypot(this.vx, this.vy), 0.001), 0.3, 1); }
+
+  // 속도와 각도로 정하는 그라데이션 위치 (0..1)
+  tone() {
+    const speed = Math.hypot(this.vx, this.vy);
+    const angle = speed > 0 ? 0.5 + 0.5 * this.vy / speed : 0.5;
+    return clamp(0.9 * (1 - Math.exp(-speed / 2.2)) + angle * 0.4, 0, 1);
+  }
+}
+
+// ---------- WebGL ----------
+const LINE_VS = `#version 300 es
+layout(location=0) in vec2 corner;   // x: 0..1 길이 방향, y: -1..1 폭 방향
+layout(location=1) in vec4 segment;
+layout(location=2) in vec2 look;   // x: 색 위치, y: 농도
+uniform vec2 size; uniform float scale, weight; uniform vec3 stops[3];
+out float across; out vec3 tint; out float ink;
+void main() {
+  vec2 a = segment.xy * scale, b = segment.zw * scale, dir = b - a;
+  float len = length(dir);
+  dir = len > 1e-4 ? dir / len : vec2(1, 0);
+  across = corner.y * (weight * scale * .5 + .5);
+  vec2 p = mix(a, b, corner.x) + vec2(-dir.y, dir.x) * across;
+  ink = look.y;
+  float t = look.x * 2.;
+  tint = t < 1. ? mix(stops[0], stops[1], t) : mix(stops[1], stops[2], t - 1.);
+  gl_Position = vec4(p / (size * scale) * vec2(2, -2) + vec2(-1, 1), 0, 1);
+}`;
+const LINE_FS = `#version 300 es
+precision highp float;
+in float across; in vec3 tint; in float ink;
+uniform float lineScale, lineWeight, alpha;
+out vec4 color;
+void main() {
+  float w = lineWeight * lineScale;
+  color = vec4(tint, alpha * ink * clamp(w * .5 + .5 - abs(across), 0., 1.) * min(w, 1.));
+}`;
+const FILL_VS = `#version 300 es
+void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., 0, 1); }`;
+const FILL_FS = `#version 300 es
+precision highp float;
+uniform vec4 fill, ring;   // ring: 중심 xy, 안쪽/바깥쪽 반지름 (바깥쪽 0이면 전체 채움)
+out vec4 color;
+void main() {
+  float m = 1.;
+  if (ring.w > 0.) {
+    float d = distance(gl_FragCoord.xy, ring.xy);
+    m = clamp(d - ring.z + .5, 0., 1.) * clamp(ring.w - d + .5, 0., 1.);
+  }
+  color = vec4(fill.rgb, fill.a * m);
+}`;
+
+// 잔상 감쇠. 확률적 반올림(디더)으로 8비트에서도 얼룩 없이 배경색까지 내려간다
+const FADE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D image; uniform vec3 bg; uniform float keep, seed;
+out vec4 color;
+vec3 random3(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973) + seed);
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.xxy + q.yzz) * q.zyx);
+}
+void main() {
+  vec3 c = texelFetch(image, ivec2(gl_FragCoord.xy), 0).rgb;
+  vec3 target = (bg + (c - bg) * keep) * 255.;
+  color = vec4(floor(target + random3(gl_FragCoord.xy) * .998 + .001) / 255., 1);
+}`;
+
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
+const instanceData = new Float32Array(PARTICLE_COUNT * 6);
+let buffers = [];   // 잔상을 번갈아 읽고 쓰는 텍스처 두 장. [0]이 최신
+let line, fill, fadePass, lineVAO, fillVAO, instanceBuffer;
+let scale = 1;   // 시뮬레이션 1단위당 실제 픽셀 수
+
+function makeProgram(vs, fs) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error(gl.getShaderInfoLog(shader));
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) throw Error(gl.getProgramInfoLog(program));
+  return { program, at: name => gl.getUniformLocation(program, name) };
+}
+
+function initGL() {
+  const withUniforms = (p, names) => Object.assign(p, { u: Object.fromEntries(names.map(n => [n, p.at(n)])) });
+  line = withUniforms(makeProgram(LINE_VS, LINE_FS), ['size', 'scale', 'weight', 'stops', 'lineScale', 'lineWeight', 'alpha']);
+  fill = withUniforms(makeProgram(FILL_VS, FILL_FS), ['fill', 'ring']);
+  fadePass = withUniforms(makeProgram(FILL_VS, FADE_FS), ['bg', 'keep', 'seed']);
+  buffers = [];
+  fillVAO = gl.createVertexArray();
+  lineVAO = gl.createVertexArray();
+  gl.bindVertexArray(lineVAO);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  instanceBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, instanceData.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 0);
+  gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 24, 16);
+  gl.vertexAttribDivisor(2, 1);
+  gl.enable(gl.BLEND);
+}
+
+function resizeBuffers() {
+  for (const b of buffers) { gl.deleteTexture(b.texture); gl.deleteFramebuffer(b.target); }
+  buffers = [0, 1].map(() => {
+    const texture = gl.createTexture(), target = gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, canvas.width, canvas.height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return { texture, target };
+  });
+}
+
+function clearView() {
+  gl.clearColor(...BG, 1);
+  for (const target of [null, ...buffers.map(b => b.target)]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+
+// 최신 텍스처를 읽어 옅게 만든 결과를 다른 텍스처에 쓰고, 그 위에 이어서 그린다
+function fadeTrails() {
+  buffers.reverse();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffers[0].target);
+  gl.bindTexture(gl.TEXTURE_2D, buffers[1].texture);
+  gl.disable(gl.BLEND);
+  gl.useProgram(fadePass.program);
+  gl.bindVertexArray(fillVAO);
+  gl.uniform3f(fadePass.u.bg, ...BG);
+  gl.uniform1f(fadePass.u.keep, 1 - TRAIL_FADE);
+  gl.uniform1f(fadePass.u.seed, Math.random());
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.BLEND);
+}
+
+function present() {
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, buffers[0].target);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  gl.blitFramebuffer(0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+}
+
+function drawFill(rgb, alpha, x = 0, y = 0, inner = 0, outer = 0) {
+  gl.useProgram(fill.program);
+  gl.bindVertexArray(fillVAO);
+  gl.uniform4f(fill.u.fill, ...rgb, alpha);
+  gl.uniform4f(fill.u.ring, x, y, inner, outer);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function drawParticles(weight, alpha) {
+  gl.uniform1f(line.u.weight, weight);
+  gl.uniform1f(line.u.lineWeight, weight);
+  gl.uniform1f(line.u.alpha, alpha / 255);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, PARTICLE_COUNT);
+}
+
+// ---------- 시뮬레이션 한 스텝 (1/60초) ----------
+let steps = 0, themeIndex = 0;
+const stops = new Float32Array(9);   // 전환 중인 현재 테마 색
+
+function easeTheme(amount) {
+  THEMES[themeIndex].colors.flatMap(hexToRGB).forEach((c, i) => { stops[i] = lerp(stops[i], c, amount); });
+}
+
+function step() {
+  steps++;
+  if (cursorActive) {
+    cursorX = lerp(cursorX, pointerX, 0.25);
+    cursorY = lerp(cursorY, pointerY, 0.25);
+  }
+  vortexPower = lerp(vortexPower, cursorActive && !holding ? 1 : 0, 0.08);
+  attractPower = lerp(attractPower, holding ? 1 : 0, holding ? 0.06 : 0.5);
+  field.update();
+  easeTheme(0.06);
+  particles.forEach((p, i) => {
+    p.update();
+    const k = i * 6;
+    instanceData[k] = p.px; instanceData[k + 1] = p.py;
+    instanceData[k + 2] = p.x; instanceData[k + 3] = p.y;
+    instanceData[k + 4] = p.tone(); instanceData[k + 5] = p.ink();
+  });
+
+  fadeTrails();
+
+  // 발광: 가산 합성
+  gl.blendEquation(gl.FUNC_ADD);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.useProgram(line.program);
+  gl.bindVertexArray(lineVAO);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, instanceData);
+  gl.uniform2f(line.u.size, W, H);
+  gl.uniform1f(line.u.scale, scale);
+  gl.uniform1f(line.u.lineScale, scale);
+  gl.uniform3fv(line.u.stops, stops);
+  drawParticles(5, lerp(16, 5, attractPower));
+  drawParticles(1.4, lerp(110, 60, attractPower));
+
+  if (ring.life >= 0.01) {
+    ring.previous = ring.radius;
+    ring.radius = lerp(ring.radius, BLAST_RADIUS, 0.09);
+    ring.life *= 0.9;
+    const tint = [0, 1, 2].map(c => lerp(stops[3 + c], stops[6 + c], 0.255));
+    drawFill(tint, 45 / 255 * ring.life, ring.x * scale, canvas.height - ring.y * scale,
+      ring.previous * scale, Math.max(ring.radius, ring.previous + 1.5) * scale);
+  }
+  present();
+}
+
+// ---------- 조작 ----------
+let paused = false;
+const HINT = '움직이면 소용돌이, 누르고 있다가 떼면 폭발';
+const PAUSED_HINT = '멈춰 있습니다. 화면을 누르면 움직입니다';
+const showHint = () => { statusLine.textContent = paused ? PAUSED_HINT : HINT; };
+
+function resetSimulation() {
+  noiseSeed();
+  field.time = 0;
+  particles.length = 0;
+  for (let i = 0; i < PARTICLE_COUNT; i++) particles.push(new Particle());
+  ring.life = 0;
+  clearView();
+  if (paused) for (let i = 0; i < PREROLL; i++) step();   // 멈춘 상태에서도 빈 화면이 되지 않게
+}
+
+function setTheme(index) {
+  themeIndex = index;
+  document.querySelectorAll('[data-theme-index]').forEach((b, i) => b.setAttribute('aria-pressed', i === index));
+  if (paused) { easeTheme(1); for (let i = 0; i < PREROLL; i++) step(); }
+}
+
+function setPaused(value) {
+  paused = value;
+  document.getElementById('pause').textContent = paused ? '재생' : '일시정지';
+  showHint();
+  wake();
+}
+
+function release() {
+  if (!holding) return;
+  holding = false;
+  const power = lerp(14, 34, attractPower);   // 오래 끌어모을수록 강하게 터진다
+  for (const p of particles) p.blast(cursorX, cursorY, power);
+  attractPower = vortexPower = 0;
+  Object.assign(ring, { x: cursorX, y: cursorY, radius: 10, previous: 10, life: 1 });
+}
+
+let statusTimer;
+function say(text) {
+  statusLine.textContent = text;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(showHint, 2500);
+  wake();
+}
+
+// claude.ai에 게시된 페이지는 일반 다운로드가 막혀 있어 전용 기능을 쓴다
+const hosted = window.claude?.use ? window.claude.use('downloads').catch(() => null) : null;
+function saveFrame() {
+  const filename = 'frame_' + String(steps).padStart(4, '0') + '.png';
+  canvas.toBlob(async blob => {
+    try {
+      if (hosted) {
+        const downloads = await hosted;
+        if (!downloads) return say('이 화면에서는 저장할 수 없습니다');
+        await downloads.save({ filename, data: blob });
+      } else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }
+      say(filename + ' 저장');
+    } catch { say('저장이 취소되었습니다'); }
+  }, 'image/png');
+}
+
+let idleTimer;
+function wake() {
+  panel.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => panel.classList.toggle('idle', !paused), 4000);
+}
+
+function trackPointer(e, snap) {
+  const box = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - box.left) / box.width * W;
+  pointerY = (e.clientY - box.top) / box.height * H;
+  // 새로 들어온 커서는 이전 위치에서 끌려오지 않고 그 자리에서 시작한다
+  if (snap || !cursorActive) { cursorX = pointerX; cursorY = pointerY; }
+  cursorActive = true;
+  wake();
+}
+
+function resize() {
+  const cssW = Math.max(innerWidth, 1), cssH = Math.max(innerHeight, 1);
+  const unit = Math.sqrt(1280 * 720 / (cssW * cssH));
+  const oldW = W, oldH = H;
+  W = cssW * unit;
+  H = cssH * unit;
+  for (const p of particles) { p.x = p.px = p.x / oldW * W % W; p.y = p.py = p.y / oldH * H % H; }
+  // 창이 작아도 최소 1920x1080만큼의 픽셀로 그리고, 큰 화면에서는 4K까지만 그린다
+  const density = pixels => Math.sqrt(pixels / (cssW * cssH));
+  const dpr = Math.min(Math.max(devicePixelRatio || 1, density(1920 * 1080)), density(3840 * 2160));
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  scale = canvas.width / W;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  resizeBuffers();
+  field.resize();
+  clearView();
+  if (paused && particles.length) for (let i = 0; i < PREROLL; i++) step();
+}
+
+function start() {
+  initGL();
+  easeTheme(1);
+  setPaused(matchMedia('(prefers-reduced-motion: reduce)').matches);
+  resize();
+  resetSimulation();
+  setTheme(0);
+  wake();
+
+  canvas.addEventListener('pointermove', e => { if (e.isPrimary) trackPointer(e); });
+  canvas.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    trackPointer(e, e.pointerType !== 'mouse');
+    canvas.setPointerCapture(e.pointerId);
+    if (paused) setPaused(false);
+    holding = true;
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    release();
+    if (e.pointerType !== 'mouse') cursorActive = false;
+  });
+  canvas.addEventListener('pointercancel', () => { release(); cursorActive = false; });
+  canvas.addEventListener('pointerleave', () => { if (!holding) cursorActive = false; });
+  canvas.addEventListener('contextmenu', e => { if (holding) e.preventDefault(); });
+  addEventListener('blur', () => { release(); cursorActive = false; });
+  addEventListener('resize', resize);
+
+  // e.code를 쓰므로 한글 입력 상태에서도 동작한다
+  addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const digit = /^(?:Digit|Numpad)([1-3])$/.exec(e.code);
+    if (digit) setTheme(digit[1] - 1);
+    else if (e.code === 'KeyR') resetSimulation();
+    else if (e.code === 'KeyS') saveFrame();
+    else if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); setPaused(!paused); }
+    wake();
+  });
+
+  document.querySelectorAll('[data-theme-index]').forEach((b, i) => {
+    b.setAttribute('aria-label', '테마 ' + THEMES[i].name);
+    b.innerHTML = '<span class="swatch">' + THEMES[i].colors.map(c => `<i style="background:${c}"></i>`).join('') + '</span>';
+    b.onclick = () => setTheme(i);
+  });
+  document.getElementById('pause').onclick = () => setPaused(!paused);
+  document.getElementById('reset').onclick = resetSimulation;
+  document.getElementById('save').onclick = saveFrame;
+
+  let lost = false;
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; });
+  canvas.addEventListener('webglcontextrestored', () => { lost = false; initGL(); resize(); });
+
+  // 주사율과 무관하게 초당 60스텝으로 진행한다
+  let last = performance.now(), debt = 0;
+  requestAnimationFrame(function loop(now) {
+    requestAnimationFrame(loop);
+    debt = Math.min(debt + Math.max(now - last, 0) * 60 / 1000, 3);
+    last = now;
+    if (paused || lost) { debt = 0; return; }
+    while (debt >= 0.98) { step(); debt = Math.max(debt - 1, 0); }
+  });
+}
+
+if (gl) start();
+else statusLine.textContent = '이 브라우저는 WebGL2를 지원하지 않아 실행할 수 없습니다';
+</script>
+</body>
+</html>
